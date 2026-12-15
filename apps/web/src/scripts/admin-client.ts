@@ -1,5 +1,7 @@
 import site from '../lib/site.json';
+import { createEditorBusy } from '../lib/editor-busy';
 import { validateSite } from '@openmasjid/core';
+import { createBackgroundEditor } from '../lib/background-editor';
 import { buildEditor, exportDraft, importJson, importCsv, prepareLogoUpload, publishDraft, syncForm } from '../lib/admin.js';
 
 const editor = document.querySelector('#editor');
@@ -14,6 +16,8 @@ try {
 }
 const state = { content: structuredClone(savedDraft || site), dirty: false };
 let pendingLogo = null;
+const busy = createEditorBusy(editor);
+const backgroundEditor = createBackgroundEditor(state, editor, busy);
 const editorRoots = () => [document.querySelector('#campus-editor'), document.querySelector('#content-editor'), document.querySelector('#program-editor'), document.querySelector('#service-editor'), document.querySelector('#volunteer-opportunity-editor')];
 const rebuildEditor = () => buildEditor(state, ...editorRoots());
 const applyOrganizationDraft = () => {
@@ -77,13 +81,15 @@ document.querySelector('#add-program').addEventListener('click', () => { state.c
 document.querySelector('#add-service').addEventListener('click', () => { state.content.services.push({id:`service-${Date.now()}`,title:'New service',description:'Describe this service',campusIds:[],details:{enabled:false,content:'',image:''}}); rebuildEditor(); });
 document.querySelector('#add-volunteer-opportunity').addEventListener('click', () => { state.content.volunteer.opportunities.push({id:`opportunity-${Date.now()}`,title:'New opportunity',description:'Describe how volunteers can help',buttonLabel:'Apply now',url:'https://example.org/volunteer'}); rebuildEditor(); });
 editor.addEventListener('input', () => { state.dirty = true; message.textContent='Unsaved local changes'; });
-editor.addEventListener('submit',(e)=>{e.preventDefault(); try { syncForm(state, editor); localStorage.setItem('openmasjid-draft',JSON.stringify(state.content)); state.dirty=false; message.textContent='Saved locally · validated, not published'; } catch (error) { message.textContent=`Save rejected: ${error.message}`; }});
-document.querySelector('#export-json').addEventListener('click', () => { try { syncForm(state, editor); exportDraft(state.content); } catch (error) { message.textContent = `Export rejected: ${error.message}`; } });
-document.querySelector('#import-json').addEventListener('change',(e)=>importJson(e.target.files[0],state,()=>{rebuildEditor();applyOrganizationDraft();updateVolunteerMode(state.content.volunteer.mode);},message));
-document.querySelector('#import-csv').addEventListener('change',(e)=>importCsv(e.target.files[0],state,message));
+editor.addEventListener('submit',(e)=>{e.preventDefault(); try { backgroundEditor.assertSaved(); syncForm(state, editor); localStorage.setItem('openmasjid-draft',JSON.stringify(state.content)); state.dirty=false; message.textContent='Saved locally · validated, not published'; } catch (error) { message.textContent=`Save rejected: ${error.message}`; }});
+document.querySelector('#export-json').addEventListener('click', () => { try { backgroundEditor.assertSaved(); syncForm(state, editor); exportDraft(state.content); } catch (error) { message.textContent = `Export rejected: ${error.message}`; } });
+document.querySelector('#import-json').addEventListener('change',async (e)=>{const release=busy.begin();if(!release)return;try{await importJson(e.target.files[0],state,()=>{backgroundEditor.clear();rebuildEditor();applyOrganizationDraft();updateVolunteerMode(state.content.volunteer.mode);},message);}finally{release();}});
+document.querySelector('#import-csv').addEventListener('change',async (e)=>{const release=busy.begin();if(!release)return;try{await importCsv(e.target.files[0],state,message);}finally{release();}});
 document.querySelector('#logo-upload').addEventListener('change', async (event) => {
   const file = event.target.files?.[0];
   if (!file) return;
+  const release = busy.begin();
+  if (!release) return;
   try {
     const nextLogo = await prepareLogoUpload(file);
     if (pendingLogo?.previewUrl) URL.revokeObjectURL(pendingLogo.previewUrl);
@@ -96,7 +102,7 @@ document.querySelector('#logo-upload').addEventListener('change', async (event) 
   } catch (error) {
     event.target.value = '';
     document.querySelector('#logo-upload-status').textContent = error instanceof Error ? error.message : 'Logo could not be read';
-  }
+  } finally { release(); }
 });
 const clearPendingLogo = (status = 'Using the existing image URL or asset path') => {
   if (pendingLogo?.previewUrl) URL.revokeObjectURL(pendingLogo.previewUrl);
@@ -117,16 +123,22 @@ editor.querySelector('[name="organization.logo"]').addEventListener('input', () 
 });
 const publishButton = document.querySelector('#publish');
 publishButton.addEventListener('click', async () => {
-  publishButton.disabled = true;
+  const release = busy.begin();
+  if (!release) return;
+  const submittedBackground = backgroundEditor.pending;
+  const submittedLogo = pendingLogo;
   try {
-    const result = await publishDraft(state,message,editor,pendingLogo);
-    if (result?.assetPath) {
+    const result = await publishDraft(state,message,editor,submittedLogo,submittedBackground);
+    if (result?.backgroundAssetPath) { backgroundEditor.clearPublished(submittedBackground); localStorage.setItem('openmasjid-draft', JSON.stringify(state.content)); }
+    if (result?.assetPath && pendingLogo === submittedLogo) {
       const logoField = editor.querySelector('[name="organization.logo"]');
       if (logoField) logoField.value = result.assetPath;
       localStorage.setItem('openmasjid-draft', JSON.stringify(state.content));
       clearPendingLogo('Logo published and used across the site');
     }
+  } catch (error) {
+    message.textContent = `Publish unavailable: ${error.message}`;
   } finally {
-    publishButton.disabled = false;
+    release();
   }
 });

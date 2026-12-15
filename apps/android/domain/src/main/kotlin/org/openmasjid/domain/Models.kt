@@ -9,8 +9,21 @@ import kotlinx.serialization.Serializable
     val donation: Donation = Donation(DonationMode.none, null, ""),
     val volunteer: Volunteer = Volunteer(),
     val programs: List<Program> = emptyList(),
-    val services: List<Service> = emptyList()
-)
+    val services: List<Service> = emptyList(),
+    val displayBackground: Map<String, String> = mapOf("type" to "preset", "preset" to "arches")
+) {
+    init {
+        require(when (displayBackground["type"]) {
+            "preset" -> displayBackground.keys == setOf("type", "preset") && displayBackground["preset"] in setOf("arches", "dunes", "mountains")
+            "custom" -> displayBackground.keys == setOf("type", "image") && displayBackground["image"]?.let { value ->
+                val local = value.length <= 512 && Regex("""^/?[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.(?:svg|png|webp|jpg|jpeg|avif)$""", RegexOption.IGNORE_CASE).matches(value)
+                val remote = runCatching { val uri = java.net.URI(value); value.length <= 2048 && uri.scheme.equals("https", true) && uri.host != null && uri.rawUserInfo == null && value.none { it.isWhitespace() || it == '\\' } }.getOrDefault(false)
+                local || remote
+            } == true
+            else -> false
+        }) { "Invalid display background" }
+    }
+}
 @Serializable data class Organization(val name: String, val tagline: String, val description: String, val email: String, val phone: String, val website: String, val logo: String, val theme: Theme)
 @Serializable data class Theme(val accent: String, val background: String)
 @Serializable enum class DonationMode { none, external, custom }

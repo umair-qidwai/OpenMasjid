@@ -37,6 +37,12 @@ async function prepareLogoAsset(value: unknown) {
   return { bytes, publicPath, repositoryPath: `apps/web/public/${publicPath}` };
 }
 export const prepareLogoAssetForTest = prepareLogoAsset;
+async function prepareBackgroundAsset(value: unknown) {
+  const asset = await prepareLogoAsset(value);
+  const publicPath = asset.publicPath.replace('organization-logo-', 'display-background-');
+  return { ...asset, publicPath, repositoryPath: `apps/web/public/${publicPath}` };
+}
+export const prepareBackgroundAssetForTest = prepareBackgroundAsset;
 const timingSafe = (a: string, b: string) => { const aa = encoder.encode(a), bb = encoder.encode(b); let n = aa.length ^ bb.length; for (let i = 0; i < Math.max(aa.length, bb.length); i++) n |= (aa[i % (aa.length || 1)] ?? 0) ^ (bb[i % (bb.length || 1)] ?? 0); return n === 0; };
 const random = (n = 32) => { const bytes = new Uint8Array(n); crypto.getRandomValues(bytes); return b64(bytes); };
 
@@ -109,7 +115,7 @@ async function publish(request: Request, env: PublisherEnv) {
   const auth = await privileged(request, env);
   if (auth.response) return auth.response;
   if (!csrf || !timingSafe(csrf, auth.current!.csrf)) return error(403, 'Forbidden.');
-  const maxPublishBytes = MAX_CONTENT_BYTES + Math.ceil(MAX_LOGO_BYTES / 3) * 4 + 50_000;
+  const maxPublishBytes = MAX_CONTENT_BYTES + 2 * Math.ceil(MAX_LOGO_BYTES / 3) * 4 + 50_000;
   const length = Number(request.headers.get('content-length') ?? 0);
   if (length > maxPublishBytes) return error(400);
   let body: Json;
@@ -120,6 +126,9 @@ async function publish(request: Request, env: PublisherEnv) {
   try {
     const logoAsset = body.logoUpload === undefined ? null : await prepareLogoAsset(body.logoUpload);
     if (logoAsset) parsed = validateSite({ ...parsed, organization: { ...parsed.organization, logo: logoAsset.publicPath } });
+    let backgroundAsset;
+    try { backgroundAsset = body.backgroundUpload === undefined ? null : await prepareBackgroundAsset(body.backgroundUpload); } catch { return error(400); }
+    if (backgroundAsset) parsed = validateSite({ ...parsed, displayBackground: { type: 'custom', image: backgroundAsset.publicPath } });
     const token = await installationToken(env);
     const repo = `/repos/${encodeURIComponent(env.GITHUB_OWNER!)}/${encodeURIComponent(env.GITHUB_REPO!)}`;
     const branch = encodeURIComponent(env.GITHUB_BRANCH!);
@@ -137,10 +146,10 @@ async function publish(request: Request, env: PublisherEnv) {
     const siteBlob = await github(`${repo}/git/blobs`, { method: 'POST', headers: { authorization: ['Bea', 'rer ', token].join(''), 'content-type': 'application/json' }, body: JSON.stringify({ content: new TextDecoder().decode(siteBytes), encoding: 'utf-8' }) });
     if (typeof siteBlob.sha !== 'string') throw new Error('blob');
     const tree: Array<Record<string, unknown>> = [{ path: 'content/site.json', mode: '100644', type: 'blob', sha: siteBlob.sha }];
-    if (logoAsset) {
-      const logoBlob = await github(`${repo}/git/blobs`, { method: 'POST', headers: { authorization: ['Bea', 'rer ', token].join(''), 'content-type': 'application/json' }, body: JSON.stringify({ content: stdB64(logoAsset.bytes), encoding: 'base64' }) });
+    for (const asset of [logoAsset, backgroundAsset].filter((asset) => asset != null)) {
+      const logoBlob = await github(`${repo}/git/blobs`, { method: 'POST', headers: { authorization: ['Bea', 'rer ', token].join(''), 'content-type': 'application/json' }, body: JSON.stringify({ content: stdB64(asset.bytes), encoding: 'base64' }) });
       if (typeof logoBlob.sha !== 'string') throw new Error('blob');
-      tree.push({ path: logoAsset.repositoryPath, mode: '100644', type: 'blob', sha: logoBlob.sha });
+      tree.push({ path: asset.repositoryPath, mode: '100644', type: 'blob', sha: logoBlob.sha });
     }
     const oldLogo = current.content.organization.logo;
     if (/^assets\/uploads\/organization-logo-[a-f0-9]{16}\.(?:png|jpg|webp)$/.test(oldLogo) && oldLogo !== parsed.organization.logo) {
@@ -152,7 +161,7 @@ async function publish(request: Request, env: PublisherEnv) {
     const commit = await github(`${repo}/git/commits`, { method: 'POST', headers: { authorization: ['Bea', 'rer ', token].join(''), 'content-type': 'application/json' }, body: JSON.stringify({ message: logoAsset ? 'Update site content and organization logo' : 'Update site content', tree: newTree.sha, parents: [headSha] }) });
     if (typeof commit.sha !== 'string' || typeof commit.html_url !== 'string') throw new Error('commit');
     await github(`${repo}/git/refs/heads/${branch}`, { method: 'PATCH', headers: { authorization: ['Bea', 'rer ', token].join(''), 'content-type': 'application/json' }, body: JSON.stringify({ sha: commit.sha, force: false }) });
-    return reply({ commitSha: commit.sha, commitUrl: commit.html_url, status: 'committed', ...(logoAsset ? { assetPath: logoAsset.publicPath } : {}) });
+    return reply({ commitSha: commit.sha, commitUrl: commit.html_url, status: 'committed', ...(logoAsset ? { assetPath: logoAsset.publicPath } : {}), ...(backgroundAsset ? { backgroundAssetPath: backgroundAsset.publicPath } : {}) });
   } catch (e) {
     const status = (e as Error & { status?: number }).status;
     if (status === 409 || status === 422) return error(409, 'Conflict.');

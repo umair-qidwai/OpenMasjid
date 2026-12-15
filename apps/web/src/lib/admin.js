@@ -159,9 +159,10 @@ export async function importCsv(file, state, message) {
  * @param {any} state
  * @param {any} message
  * @param {any} form
+ * @param {{mediaType:string,content:string,previewUrl?:string}|null} pendingBackground
  * @param {{mediaType:string,content:string,previewUrl?:string}|null} pendingLogo
  */
-export async function publishDraft(state, message, form, pendingLogo = null) {
+export async function publishDraft(state, message, form, pendingLogo = null, pendingBackground = null) {
   try { syncForm(state, form); } catch (error) { message.textContent = `Publish rejected: ${error instanceof Error ? error.message : 'invalid content'}`; return; }
   const configured = import.meta.env.PUBLIC_PUBLISHER_URL || '/api';
   try {
@@ -171,11 +172,13 @@ export async function publishDraft(state, message, form, pendingLogo = null) {
     const currentResponse = await fetch(`${configured}/content`, { credentials: 'include' });
     if (!currentResponse.ok) throw new Error(`Content lookup failed (${currentResponse.status})`);
     const current = await currentResponse.json();
+    const backgroundUpload = pendingBackground ? { mediaType: pendingBackground.mediaType, content: pendingBackground.content } : undefined;
     const logoUpload = pendingLogo ? { mediaType: pendingLogo.mediaType, content: pendingLogo.content } : undefined;
-    const response = await fetch(`${configured}/publish`, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', 'X-CSRF-Token': session.csrfToken }, body: JSON.stringify({ content: state.content, sha: current.sha, ...(logoUpload ? { logoUpload } : {}) }) });
+    const response = await fetch(`${configured}/publish`, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', 'X-CSRF-Token': session.csrfToken }, body: JSON.stringify({ content: state.content, sha: current.sha, ...(logoUpload ? { logoUpload } : {}), ...(backgroundUpload ? { backgroundUpload } : {}) }) });
     if (!response.ok) { message.textContent = response.status === 409 ? 'Conflict: reload committed content before publishing' : `Publish failed (${response.status})`; return; }
     const result = await response.json();
     if (typeof result.assetPath === 'string') state.content.organization.logo = result.assetPath;
+    if (typeof result.backgroundAssetPath === 'string') state.content.displayBackground = { type: 'custom', image: result.backgroundAssetPath };
     state.dirty = false;
     message.textContent = 'Committed · publisher confirmed the response';
     return result;

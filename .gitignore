@@ -19,3 +19,4 @@ local.properties
 playwright-report/
 test-results/
 apps/web/public/data/
+test-results-local/

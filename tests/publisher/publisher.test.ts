@@ -151,11 +151,13 @@ describe('publisher logo assets', () => {
     await expect(prepareLogoAssetForTest({ mediaType: 'image/png', content: jpegLike.toString('base64') })).rejects.toThrow('logo');
   });
 
-  it('commits the logo and site content together in one Git commit', async () => {
+  it('commits logo, background and site content together in one Git commit', async () => {
     const csrf = 'csrf-token';
     const session = await encryptForTest({ login: 'alice', accessToken: 'user-token', csrf, exp: Date.now() + 60_000 }, env.SESSION_SECRET);
     const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgaGD4DwAChAGA+gVWHQAAAABJRU5ErkJggg==', 'base64'));
     let committedTree: any;
+    let committedContent: any;
+    let refUpdates = 0;
     const previousLogo = 'assets/uploads/organization-logo-aaaaaaaaaaaaaaaa.png';
     const currentSite = { ...site, organization: { ...site.organization, logo: previousLogo } };
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -169,26 +171,33 @@ describe('publisher logo assets', () => {
       if (url.endsWith('/git/commits/head-sha')) return Response.json({ tree: { sha: 'base-tree' } });
       if (url.endsWith('/git/blobs')) {
         const body = JSON.parse(String(init?.body));
+        if (body.encoding === 'utf-8') committedContent = JSON.parse(body.content);
         return Response.json({ sha: body.encoding === 'base64' ? 'logo-blob' : 'site-blob' });
       }
       if (url.endsWith('/git/trees')) { committedTree = JSON.parse(String(init?.body)); return Response.json({ sha: 'new-tree' }); }
       if (url.endsWith('/git/commits')) return Response.json({ sha: 'new-commit', html_url: 'https://github.com/openmasjid/site/commit/new-commit' });
-      if (url.endsWith('/git/refs/heads/main') && init?.method === 'PATCH') return Response.json({ object: { sha: 'new-commit' } });
+      if (url.endsWith('/git/refs/heads/main') && init?.method === 'PATCH') { refUpdates++; expect(JSON.parse(String(init.body))).toEqual({ sha: 'new-commit', force: false }); return Response.json({ object: { sha: 'new-commit' } }); }
       throw new Error(`unexpected GitHub request: ${url}`);
     }));
 
     const response = await worker.fetch(json({
       sha: 'content-sha', content: site,
       logoUpload: { mediaType: 'image/png', content: Buffer.from(png).toString('base64') },
+      backgroundUpload: { mediaType: 'image/png', content: Buffer.from(png).toString('base64') },
     }, { path: '/api/publish', method: 'POST', headers: { origin: env.APP_ORIGIN, cookie: `openmasjid_session=${session}`, 'x-csrf-token': csrf } }), configured());
 
     expect(response.status).toBe(200);
     const result = await response.json() as any;
+    expect(result.backgroundAssetPath).toMatch(/^assets\/uploads\/display-background-[a-f0-9]{16}\.png$/);
+    expect(committedContent.displayBackground).toEqual({ type: 'custom', image: result.backgroundAssetPath });
+    expect(refUpdates).toBe(1);
+    expect(committedTree.tree).toHaveLength(4);
     expect(result.assetPath).toMatch(/^assets\/uploads\/organization-logo-[a-f0-9]{16}\.png$/);
     expect(committedTree.base_tree).toBe('base-tree');
     expect(committedTree.tree).toEqual(expect.arrayContaining([
       expect.objectContaining({ path: 'content/site.json', sha: 'site-blob' }),
       expect.objectContaining({ path: `apps/web/public/${result.assetPath}`, sha: 'logo-blob' }),
+      expect.objectContaining({ path: `apps/web/public/${result.backgroundAssetPath}`, sha: 'logo-blob' }),
       expect.objectContaining({ path: `apps/web/public/${previousLogo}`, sha: null }),
     ]));
   }, 15_000);
